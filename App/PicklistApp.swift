@@ -8,6 +8,7 @@ import UIKit
 /// PWA on every screen, including the iPhone Duo folded and open.
 @main
 struct PicklistApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     var body: some Scene {
         WindowGroup {
             WebScreen()

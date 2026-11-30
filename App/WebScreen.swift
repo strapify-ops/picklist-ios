@@ -16,6 +16,7 @@ struct WebScreen: UIViewRepresentable {
         let flag = "window.__nativeScanAvailable = \(NativeScanner.isSupported ? "true" : "false");"
         controller.addUserScript(WKUserScript(source: flag, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         controller.add(context.coordinator.scanner, name: "picklistScan")
+        controller.add(context.coordinator.orientation, name: "picklistOrient")
         config.userContentController = controller
 
         let web = WKWebView(frame: .zero, configuration: config)
@@ -43,6 +44,7 @@ struct WebScreen: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         let scanner = NativeScanner()
+        let orientation = OrientationBridge()
         weak var web: WKWebView?
 
         /// A Swift string as a JavaScript string literal (quotes and escapes handled by JSON).
