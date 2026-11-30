@@ -75,6 +75,9 @@ final class NativeScanner: NSObject, DataScannerViewControllerDelegate, WKScript
             web.addSubview(vc.view)
         }
         scanner = vc
+        // Tap to focus: DataScanner keeps its capture session private, but AVCaptureDevice objects
+        // are shared, so focusing the back cameras directly steers the one the scanner is using.
+        vc.view.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(focusOnTap(_:))))
         do {
             try vc.startScanning()
         } catch {
@@ -83,8 +86,86 @@ final class NativeScanner: NSObject, DataScannerViewControllerDelegate, WKScript
         }
     }
 
+    @objc private func focusOnTap(_ tap: UITapGestureRecognizer) {
+        guard let vc = scanner, vc.isScanning else { return }
+        let view = vc.view!
+        let p = tap.location(in: view)
+        showFocusSquare(at: p, in: view)
+        // Sensor space is landscape-right: (0,0) top-left with the phone turned, so a portrait
+        // tap maps to (y, 1 - x). The preview fills the view, close enough for a focus point.
+        let point = CGPoint(x: min(max(p.y / max(view.bounds.height, 1), 0), 1),
+                            y: min(max(1 - p.x / max(view.bounds.width, 1), 0), 1))
+        var focused = false
+        for device in Self.backCameras() {
+            guard (try? device.lockForConfiguration()) != nil else { continue }
+            if device.isFocusPointOfInterestSupported, device.isFocusModeSupported(.autoFocus) {
+                device.focusPointOfInterest = point
+                device.focusMode = .autoFocus
+                focused = true
+            }
+            if device.isExposurePointOfInterestSupported, device.isExposureModeSupported(.autoExpose) {
+                device.exposurePointOfInterest = point
+                device.exposureMode = .autoExpose
+            }
+            // Close barcodes: no limit on the near range, and keep subject-area monitoring on so
+            // the camera goes back to continuous focus when the scene changes.
+            if device.isAutoFocusRangeRestrictionSupported { device.autoFocusRangeRestriction = .near }
+            device.isSubjectAreaChangeMonitoringEnabled = true
+            device.unlockForConfiguration()
+        }
+        if !focused {
+            // Fallback: restarting the scan makes the camera autofocus again.
+            vc.stopScanning()
+            try? vc.startScanning()
+        }
+        NotificationCenter.default.removeObserver(self, name: AVCaptureDevice.subjectAreaDidChangeNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(resumeContinuousFocus),
+                                               name: AVCaptureDevice.subjectAreaDidChangeNotification, object: nil)
+    }
+
+    @objc private func resumeContinuousFocus() {
+        NotificationCenter.default.removeObserver(self, name: AVCaptureDevice.subjectAreaDidChangeNotification, object: nil)
+        for device in Self.backCameras() {
+            guard (try? device.lockForConfiguration()) != nil else { continue }
+            if device.isFocusModeSupported(.continuousAutoFocus) {
+                device.focusPointOfInterest = CGPoint(x: 0.5, y: 0.5)
+                device.focusMode = .continuousAutoFocus
+            }
+            if device.isExposureModeSupported(.continuousAutoExposure) {
+                device.exposurePointOfInterest = CGPoint(x: 0.5, y: 0.5)
+                device.exposureMode = .continuousAutoExposure
+            }
+            device.isSubjectAreaChangeMonitoringEnabled = false
+            device.unlockForConfiguration()
+        }
+    }
+
+    /// Every back camera the scanner might be running on (virtual multi-cam devices on Pro
+    /// phones switch to the ultra wide for macro by themselves, so these are set too).
+    private static func backCameras() -> [AVCaptureDevice] {
+        AVCaptureDevice.DiscoverySession(
+            deviceTypes: [.builtInTripleCamera, .builtInDualWideCamera, .builtInDualCamera, .builtInWideAngleCamera],
+            mediaType: .video, position: .back).devices
+    }
+
+    private func showFocusSquare(at p: CGPoint, in view: UIView) {
+        let square = UIView(frame: CGRect(x: p.x - 40, y: p.y - 40, width: 80, height: 80))
+        square.layer.borderColor = UIColor.systemYellow.cgColor
+        square.layer.borderWidth = 2
+        square.layer.cornerRadius = 4
+        square.isUserInteractionEnabled = false
+        square.transform = CGAffineTransform(scaleX: 1.4, y: 1.4)
+        view.addSubview(square)
+        UIView.animate(withDuration: 0.2, animations: { square.transform = .identity }) { _ in
+            UIView.animate(withDuration: 0.3, delay: 0.8, options: [], animations: { square.alpha = 0 }) { _ in
+                square.removeFromSuperview()
+            }
+        }
+    }
+
     private func stop() {
         wanted = false
+        NotificationCenter.default.removeObserver(self, name: AVCaptureDevice.subjectAreaDidChangeNotification, object: nil)
         guard let vc = scanner else { return }
         vc.stopScanning()
         vc.willMove(toParent: nil)
