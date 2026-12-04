@@ -19,12 +19,41 @@ final class NativeScanner: NSObject, DataScannerViewControllerDelegate, WKScript
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let body = message.body as? [String: Any], let action = body["action"] as? String else { return }
         let rect = CGRect(x: number(body["x"]), y: number(body["y"]), width: number(body["w"]), height: number(body["h"]))
+        if let r = body["roi"] as? [String: Any] {
+            roi = CGRect(x: number(r["x"]), y: number(r["y"]), width: number(r["w"]), height: number(r["h"]))
+        }
         switch action {
-        case "start": start(in: rect)
-        case "move": scanner?.view.frame = rect
+        case "start": start(in: rect); applyROI()
+        case "move": scanner?.view.frame = rect; applyROI()
         case "stop": stop()
         default: break
         }
+    }
+
+    // 1.0.3 (owner 4 Dec 2026): only codes inside the picklist's scan box are read. The page sends
+    // the box as fractions of the camera view ("roi"); DataScanner's regionOfInterest does the rest,
+    // and a drawn border shows where it is (the web page's own box sits under this native view).
+    private var roi: CGRect?
+    private var roiBorder: UIView?
+
+    private func applyROI() {
+        guard let scanner else { return }
+        let b = scanner.view.bounds
+        guard let f = roi, f.width > 0, f.height > 0, b.width > 0, b.height > 0 else { return }
+        let r = CGRect(x: f.minX * b.width, y: f.minY * b.height, width: f.width * b.width, height: f.height * b.height)
+        scanner.regionOfInterest = r
+        let border = roiBorder ?? {
+            let v = UIView()
+            v.isUserInteractionEnabled = false
+            v.layer.borderColor = UIColor(red: 0.25, green: 0.75, blue: 0.5, alpha: 1).cgColor
+            v.layer.borderWidth = 3
+            v.layer.cornerRadius = 14
+            scanner.view.addSubview(v)
+            roiBorder = v
+            return v
+        }()
+        border.frame = r
+        scanner.view.bringSubviewToFront(border)
     }
 
     private func number(_ value: Any?) -> CGFloat {
@@ -75,6 +104,7 @@ final class NativeScanner: NSObject, DataScannerViewControllerDelegate, WKScript
             web.addSubview(vc.view)
         }
         scanner = vc
+        applyROI()
         // Tap to focus: DataScanner keeps its capture session private, but AVCaptureDevice objects
         // are shared, so focusing the back cameras directly steers the one the scanner is using.
         vc.view.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(focusOnTap(_:))))
@@ -164,6 +194,8 @@ final class NativeScanner: NSObject, DataScannerViewControllerDelegate, WKScript
     }
 
     private func stop() {
+        roiBorder?.removeFromSuperview()
+        roiBorder = nil
         wanted = false
         NotificationCenter.default.removeObserver(self, name: AVCaptureDevice.subjectAreaDidChangeNotification, object: nil)
         guard let vc = scanner else { return }
